@@ -29,9 +29,18 @@
         .result-item:last-child { border-bottom: none; }
         .result-label { color: #666; font-weight: 600; }
         .result-value { color: #333; font-family: monospace; font-weight: bold; }
-        .history-box { background: #f8f9ff; border-radius: 15px; padding: 15px; max-height: 250px; overflow-y: auto; }
-        .history-item { background: #fff; padding: 10px; border-radius: 8px; margin-bottom: 8px; font-size: 13px; border-left: 3px solid #667eea; }
-        .history-item.dup { border-left-color: #ff9800; background: #fff8e1; }
+        .history-box { background: #f8f9ff; border-radius: 15px; padding: 15px; max-height: 400px; overflow-y: auto; }
+        .history-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
+        .history-header h4 { color: #333; font-size: 16px; }
+        .history-actions { display: flex; gap: 6px; }
+        .btn-clear { background: #f44336; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; font-size: 12px; cursor: pointer; font-weight: 600; }
+        .btn-clear:hover { background: #d32f2f; }
+        .history-item { background: #fff; padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-size: 13px; border-left: 3px solid #4caf50; display: flex; align-items: flex-start; gap: 10px; transition: all 0.2s; }
+        .history-item:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        .history-item-content { flex: 1; min-width: 0; }
+        .history-item-time-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+        .btn-delete-item { background: #ff5722; color: #fff; border: none; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 13px; flex-shrink: 0; transition: all 0.2s; }
+        .btn-delete-item:hover { background: #e64a19; transform: scale(1.1); }
         .export-btns { display: flex; gap: 10px; margin-top: 15px; }
         .btn-export { flex: 1; padding: 10px; border: none; border-radius: 8px; color: #fff; font-weight: 600; cursor: pointer; }
         .btn-csv { background: #2e7d32; } .btn-xlsx { background: #1565c0; }
@@ -42,9 +51,8 @@
         <div class="header"><h1>📷 Scanner QR Code</h1><p>Arahkan kamera ke kode akses peserta</p></div>
         <div class="content">
             <div class="scan-stats">
-                <div class="stat-box"><div class="stat-num" id="statTotal">0</div><div class="stat-lbl">Total</div></div>
+                <div class="stat-box"><div class="stat-num" id="statTotal">0</div><div class="stat-lbl">Total Unik</div></div>
                 <div class="stat-box"><div class="stat-num" style="color:#4caf50" id="statSuccess">0</div><div class="stat-lbl">Berhasil</div></div>
-                <div class="stat-box"><div class="stat-num" style="color:#ff9800" id="statDup">0</div><div class="stat-lbl">Duplikat</div></div>
             </div>
             <div class="scanner-box"><div id="reader"></div></div>
             <div class="scan-controls">
@@ -59,11 +67,16 @@
                 <div class="result-item"><span class="result-label">Status:</span><span class="result-value" id="resStatus">-</span></div>
             </div>
             <div class="history-box">
-                <h4 style="margin-bottom:10px; color:#333;">📜 Riwayat Scan</h4>
+                <div class="history-header">
+                    <h4>📜 Riwayat Scan (Unik)</h4>
+                    <div class="history-actions">
+                        <button class="btn-clear" onclick="clearHistory()">🗑️ Hapus Semua</button>
+                    </div>
+                </div>
                 <div id="historyList"></div>
             </div>
             <div class="export-btns">
-                <button class="btn-export btn-cSV" onclick="exportData('csv')">📄 Export CSV</button>
+                <button class="btn-export btn-csv" onclick="exportData('csv')">📄 Export CSV</button>
                 <button class="btn-export btn-xlsx" onclick="exportData('xlsx')">📊 Export Excel</button>
             </div>
         </div>
@@ -84,7 +97,7 @@
         const db = firebase.database();
 
         let registeredList = [];
-        let scanHistory = [];
+        let scanHistory = []; // Array of { key, code, namaPeserta, time, date, ... }
         let scannedCodes = [];
         let html5QrCode = null;
         let scannerRunning = false;
@@ -99,20 +112,20 @@
             scannedCodes = Object.keys(data).filter(k => data[k] === true);
         });
 
+        // SIMPAN KEY FIREBASE agar bisa dihapus per item
         db.ref('scanHistory').on('value', snap => {
             const data = snap.val() || {};
-            scanHistory = Object.keys(data).map(key => data[key]).reverse();
+            scanHistory = Object.keys(data).map(key => ({ _key: key, ...data[key] })).reverse();
             updateStats();
             renderHistory();
         });
 
-        function saveScan(code, nama, status, timeStr, dateStr) {
-            if (status === 'success') {
-                scannedCodes.push(code);
-                db.ref('scannedCodes').update({ [code]: true });
-            }
+        function saveScan(code, nama, timeStr, dateStr) {
+            scannedCodes.push(code);
+            db.ref('scannedCodes').update({ [code]: true });
+            
             const historyRef = db.ref('scanHistory').push();
-            historyRef.set({ code, namaPeserta: nama, guruNama: 'Sistem', time: timeStr, date: dateStr, status });
+            historyRef.set({ code, namaPeserta: nama, guruNama: 'Sistem', time: timeStr, date: dateStr, status: 'success' });
         }
 
         function onScanSuccess(decodedText) {
@@ -120,8 +133,9 @@
             const participant = registeredList.find(p => p.kodeAkses === code);
             const nama = participant ? participant.nama : '(Tidak Terdaftar)';
             const isDup = scannedCodes.includes(code);
+            
             const now = new Date();
-            const timeStr = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}.${String(now.getMilliseconds()).padStart(3,'0')}`;
+            const timeStr = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
             const dateStr = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
             document.getElementById('resultBox').style.display = 'block';
@@ -130,19 +144,22 @@
             document.getElementById('resTime').textContent = timeStr;
             
             if (isDup) {
-                document.getElementById('resStatus').innerHTML = '<span style="color:#ff9800">⚠️ Duplikat</span>';
-                alert(`⚠️ ${nama} sudah pernah di-scan!`);
-                saveScan(code, nama, 'duplicate', timeStr, dateStr);
+                document.getElementById('resStatus').innerHTML = '<span style="color:#ff9800">⚠️ Sudah Di-Scan (Duplikat)</span>';
+                alert(`⚠️ PERHATIAN!\n\n${nama} (${code})\nsudah pernah di-scan sebelumnya.`);
             } else {
-                document.getElementById('resStatus').innerHTML = '<span style="color:#4caf50">✅ Berhasil</span>';
-                saveScan(code, nama, 'success', timeStr, dateStr);
-                // Play success sound
-                try { new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSQFJHfH8N2QQAoUXrTp66hVFApGn+DwvmwhBSuBzvLZiTYIGWS57OihUBELTKXh8L9pIAUvfMzz24k2BxhmuOznoU8QC0yl4fC/aSAFLn3O89uJNgYZZRjs56FPEQtMpeHwv2kgBS59zvPbiTYGGWS47OehTxE=').play(); } catch(e){}
+                document.getElementById('resStatus').innerHTML = '<span style="color:#4caf50">✅ Berhasil Di-Scan</span>';
+                saveScan(code, nama, timeStr, dateStr);
+                
+                try { 
+                    new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSQFJHfH8N2QQAoUXrTp66hVFApGn+DwvmwhBSuBzvLZiTYIGWS57OihUBELTKXh8L9pIAUvfMzz24k2BxhmuOznoU8QC0yl4fC/aSAFLn3O89uJNgYZZRjs56FPEQtMpeHwv2kgBS59zvPbiTYGGWS47OehTxE=').play(); 
+                } catch(e){}
             }
             
             if (scannerRunning && html5QrCode) {
                 html5QrCode.pause(true);
-                setTimeout(() => { if(scannerRunning) html5QrCode.resume(); }, 2000);
+                setTimeout(() => { 
+                    if(scannerRunning && html5QrCode) html5QrCode.resume(); 
+                }, 2000);
             }
         }
 
@@ -153,7 +170,7 @@
                 scannerRunning = true;
                 document.getElementById('btnStart').disabled = true;
                 document.getElementById('btnStop').disabled = false;
-            }).catch(err => alert('Gagal akses kamera: ' + err));
+            }).catch(err => alert('Gagal mengakses kamera: ' + err));
         }
 
         function stopScanner() {
@@ -168,33 +185,82 @@
 
         function updateStats() {
             const total = scanHistory.length;
-            const success = scanHistory.filter(i => i.status === 'success').length;
             document.getElementById('statTotal').textContent = total;
-            document.getElementById('statSuccess').textContent = success;
-            document.getElementById('statDup').textContent = total - success;
+            document.getElementById('statSuccess').textContent = total;
         }
 
         function renderHistory() {
             const list = document.getElementById('historyList');
-            if (scanHistory.length === 0) { list.innerHTML = '<div style="color:#999; text-align:center;">Belum ada riwayat</div>'; return; }
-            list.innerHTML = scanHistory.slice(0, 20).map(item => `
-                <div class="history-item ${item.status === 'duplicate' ? 'dup' : ''}">
-                    <div style="font-weight:bold; color:#667eea;">${item.time}</div>
-                    <div>👤 ${item.namaPeserta} [${item.code}]</div>
-                    <div style="font-size:11px; color:#666;">${item.status === 'success' ? '✅ Berhasil' : '⚠️ Duplikat'}</div>
+            if (scanHistory.length === 0) { 
+                list.innerHTML = '<div style="color:#999; text-align:center; padding:15px;">Belum ada riwayat scan</div>'; 
+                return; 
+            }
+            list.innerHTML = scanHistory.slice(0, 50).map(item => `
+                <div class="history-item">
+                    <div class="history-item-content">
+                        <div class="history-item-time-row">
+                            <span style="font-weight:bold; color:#667eea;">${item.time}</span>
+                            <span style="font-size:11px; color:#4caf50; font-weight:600;">✅ Berhasil</span>
+                        </div>
+                        <div style="font-weight:600; color:#333;">👤 ${item.namaPeserta}</div>
+                        <div style="font-family:monospace; color:#666; font-size:12px;">🔑 ${item.code}</div>
+                        <div style="font-size:11px; color:#999; margin-top:2px;">📅 ${item.date || '-'}</div>
+                    </div>
+                    <button class="btn-delete-item" onclick="deleteHistoryItem('${item._key}', '${item.code}')" title="Hapus riwayat ini">🗑️</button>
                 </div>
             `).join('');
         }
 
+        // FUNGSI BARU: Hapus 1 item riwayat secara individu
+        function deleteHistoryItem(key, code) {
+            const item = scanHistory.find(h => h._key === key);
+            if (!item) return;
+            
+            if (!confirm(`Hapus riwayat scan:\n\n👤 ${item.namaPeserta}\n🔑 ${item.code}\n🕐 ${item.time}\n\nStatus "sudah di-scan" juga akan direset, sehingga peserta ini bisa di-scan ulang.`)) {
+                return;
+            }
+            
+            // Hapus dari scanHistory di Firebase
+            db.ref('scanHistory/' + key).remove()
+                .then(() => {
+                    // Hapus juga dari scannedCodes agar bisa di-scan ulang
+                    return db.ref('scannedCodes/' + code).remove();
+                })
+                .then(() => {
+                    // Hapus dari array lokal (realtime listener akan update UI, tapi ini untuk konsistensi)
+                    scannedCodes = scannedCodes.filter(c => c !== code);
+                })
+                .catch(err => {
+                    alert('❌ Gagal menghapus: ' + err.message);
+                });
+        }
+
+        function clearHistory() {
+            if (scanHistory.length === 0) return alert('Riwayat sudah kosong.');
+            if (!confirm('⚠️ PERINGATAN!\n\nYakin ingin menghapus SELURUH riwayat scan?\n\nTindakan ini juga akan mereset status "sudah di-scan", sehingga semua peserta bisa di-scan ulang dari awal.')) {
+                return;
+            }
+            
+            db.ref('scanHistory').remove();
+            db.ref('scannedCodes').remove();
+            
+            alert('✅ Riwayat berhasil dihapus dan status scan telah direset.');
+        }
+
         function exportData(type) {
-            if (scanHistory.length === 0) return alert('Belum ada data');
+            if (scanHistory.length === 0) return alert('Belum ada data untuk diekspor.');
             const data = scanHistory.map((item, i) => ({
-                No: i + 1, Kode: item.code, Nama: item.namaPeserta, Waktu: item.time, Tanggal: item.date, Status: item.status === 'success' ? 'Berhasil' : 'Duplikat'
+                No: i + 1, 
+                Kode: item.code, 
+                Nama: item.namaPeserta, 
+                Waktu: item.time, 
+                Tanggal: item.date || '', 
+                Status: 'Berhasil'
             }));
             const ws = XLSX.utils.json_to_sheet(data);
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Hasil Scan');
-            XLSX.writeFile(wb, `Hasil_Scan_${new Date().getTime()}.${type === 'csv' ? 'csv' : 'xlsx'}`);
+            XLSX.writeFile(wb, `Hasil_Scan_Unik_${new Date().getTime()}.${type === 'csv' ? 'csv' : 'xlsx'}`);
         }
         
         window.addEventListener('beforeunload', () => { if(scannerRunning) stopScanner(); });
